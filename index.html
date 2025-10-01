@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LNR Lighting Stage Concert</title>
+<style>
+body{margin:0;background:#000;overflow:hidden;font-family:sans-serif}
+#stage{position:absolute;inset:0;z-index:0}
+.panel{
+  position:absolute;
+  bottom:10px; left:50%; transform:translateX(-50%);
+  width:230px;
+  background:rgba(20,30,50,.85);
+  padding:6px; border-radius:6px;
+  color:#fff; font-size:11px;
+  z-index:2; text-align:center;
+  border:1px solid rgba(0,180,255,0.6);
+  box-shadow:0 0 8px rgba(0,180,255,0.7);
+  animation:pulseGlow 3s infinite;
+}
+@keyframes pulseGlow {
+  0%,100% {opacity:0.9; box-shadow:0 0 6px rgba(0,180,255,0.7);}
+  50% {opacity:1; box-shadow:0 0 14px rgba(0,200,255,1);}
+}
+label{display:block;margin-top:2px}
+select,input[type=range],input[type=color]{width:100%}
+button{margin-top:4px;padding:3px 6px;border:none;border-radius:5px;
+  font-weight:bold;cursor:pointer;font-size:11px}
+#picker{margin-top:2px}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div class="panel">
+  <label>Mode <select id="mode">
+    <option>Sweep</option><option>Oscillate</option>
+    <option>Random</option><option>Static</option>
+    <option>Circle</option><option>Strobe Wave 🌊</option>
+    <option>Pargoy 🎉</option><option>Strobe ⚡</option>
+  </select></label>
+  <label>Color
+    <select id="colorMode">
+      <option>Picker</option><option>Rainbow 🌈</option>
+      <option>Flash 🔴🟢🔵</option><option>Aurora 💜</option>
+      <option>Aurora Dual 💜⚪</option>
+      <option>Aurora Gradient 💜⚪</option>
+      <option>Multi Gradient 🌈</option>
+      <option>Color Chase 🔁</option>
+    </select>
+    <input type="color" id="picker" value="#39c6ff"/>
+  </label>
+  <label>Heads <input id="heads" type="range" min="1" max="12" value="10"></label>
+  <label>Speed <input id="speed" type="range" min="0.2" max="5" step="0.1" value="1"></label>
+  <label>Intensity <input id="intensity" type="range" min="0" max="100" value="100"></label>
+  <label>Beam Width <input id="width" type="range" min="5" max="40" value="18"></label>
+  <label>Range <input id="range" type="range" min="200" max="1600" value="1200"></label>
+  <label>Gobo Split <input id="gobo" type="range" min="1" max="6" value="2"></label>
+  <label>Strobe Speed <input id="strobe" type="range" min="0" max="20" step="0.1" value="1"></label>
+  <button id="power">Power ON</button>
+  <button id="play">Play</button>
+  <button id="resume">Resume</button>
+  <button id="stop">Stop</button>
+</div>
+
+<script>
+const cvs=document.getElementById('stage'),ctx=cvs.getContext('2d');
+function resize(){cvs.width=innerWidth;cvs.height=innerHeight}
+resize();window.onresize=resize;
+
+// tombol
+const powerBtn  = document.getElementById("power");
+const playBtn   = document.getElementById("play");
+const resumeBtn = document.getElementById("resume");
+const stopBtn   = document.getElementById("stop");
+
+let powered=true,t0=performance.now();
+let modePlay="play";            
+let freezeAngles=[], currentAngles=[];
+
+powerBtn.onclick=()=>{powered=!powered;powerBtn.textContent=powered?"Power ON":"Power OFF"};
+playBtn.onclick   = ()=>{ modePlay="play"; }
+resumeBtn.onclick = ()=>{ modePlay="resume"; freezeAngles=[...currentAngles]; }
+stopBtn.onclick   = ()=>{ modePlay="stop"; freezeAngles=[...currentAngles]; }
+
+function hsl(h,s,l){return`hsl(${h%360},${s}%,${l}%)`}
+colorMode.addEventListener("change",()=>{picker.style.display=(colorMode.value==="Picker")?"inline-block":"none";});
+picker.style.display="inline-block";
+
+function getColor(i,t){
+  switch(colorMode.value){
+    case "Picker": return picker.value;
+    case "Rainbow 🌈": return hsl(t*40+i*20,100,75);
+    case "Flash 🔴🟢🔵": return ["#f66","#6f6","#66f"][(Math.floor(t*3+i)%3)];
+    case "Aurora 💜": return hsl(200+Math.sin(t*0.8+i)*60,90,80);
+    case "Aurora Dual 💜⚪": return (i%2===0) ? "#bb33ff" : "#ffffff";
+    case "Aurora Gradient 💜⚪": return "#bb33ff"; // base, di drawBeam
+    case "Multi Gradient 🌈": return "#bb33ff";   // base, di drawBeam
+    case "Color Chase 🔁": return hsl(t*80+i*50,100,75);
+  }
+}
+function colorWithAlpha(color,alpha){
+  if(/^#([0-9a-f]{3})$/i.test(color)){
+    let r=color[1],g=color[2],b=color[3];
+    color=`#${r}${r}${g}${g}${b}${b}`;
+  }
+  if(/^#([0-9a-f]{6})$/i.test(color)){
+    let r=parseInt(color.substr(1,2),16),
+        g=parseInt(color.substr(3,2),16),
+        b=parseInt(color.substr(5,2),16);
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+  if(color.startsWith("hsl")){
+    return color.replace("hsl","hsla").replace(")",","+alpha+")");
+  }
+  return color;
+}
+function modeAngle(name,i,t,n){
+  switch(name){
+    case"Sweep":return Math.sin(t*1.2+i*0.3)*0.7;
+    case"Oscillate":return Math.sin(t*2+i)*0.5;
+    case"Random":return Math.sin(t*0.6+i*3)*.5;
+    case"Static":return (i/(n-1)-0.5)*1.2;
+    case"Circle":return t+i/n*2*Math.PI;
+    case"Strobe Wave 🌊":return Math.sin(t*3+i*0.8);
+    case"Pargoy 🎉":return Math.sin(t*4+Math.sin(t*2+i)*0.7);
+    case"Strobe ⚡":return 0;
+  }
+  return 0;
+}
+function drawBeam(x0,y0,ang,w,len,col,inten,strobe,t){
+  let alpha=inten/100;
+  if(mode.value==="Strobe ⚡"){ alpha *= (Math.sin(t*20)>0?1:0); }
+  if(strobe>0 && mode.value!=="Strobe ⚡"){
+    alpha*=(Math.sin(t*strobe*6.28)>0?1:0);
+  }
+  let spread=(w*Math.PI/180)/2;
+  ctx.beginPath();
+  ctx.moveTo(x0,y0);
+  ctx.lineTo(x0+Math.sin(ang-spread)*len,y0+Math.cos(ang-spread)*len);
+  ctx.lineTo(x0+Math.sin(ang+spread)*len,y0+Math.cos(ang+spread)*len);
+  ctx.closePath();
+
+  let g=ctx.createLinearGradient(x0,y0,x0,y0+len);
+
+  if(colorMode.value==="Aurora Gradient 💜⚪"){
+    g.addColorStop(0.0, colorWithAlpha("#bb33ff", alpha*1.0));
+    g.addColorStop(0.5, colorWithAlpha("#cc77ff", alpha*0.6));
+    g.addColorStop(1.0, colorWithAlpha("#ffffff", alpha*0.2));
+  }
+  else if(colorMode.value==="Multi Gradient 🌈"){
+    g.addColorStop(0.0,  colorWithAlpha("#bb33ff", alpha*1.0)); // ungu
+    g.addColorStop(0.25, colorWithAlpha("#ffffff", alpha*0.9)); // putih
+    g.addColorStop(0.5,  colorWithAlpha("#bb33ff", alpha*0.7)); // ungu lagi
+    g.addColorStop(0.75, colorWithAlpha("#ffffff", alpha*0.4)); // putih lagi
+    g.addColorStop(1.0,  colorWithAlpha("#bb33ff", 0));         // fade ungu
+  }
+  else {
+    g.addColorStop(0, colorWithAlpha(col, alpha*1.0));
+    g.addColorStop(0.3, colorWithAlpha(col, alpha*0.6));
+    g.addColorStop(0.7, colorWithAlpha(col, alpha*0.3));
+    g.addColorStop(1, colorWithAlpha(col, 0));
+  }
+
+  ctx.fillStyle=g;
+  ctx.fill();
+}
+function drawFixture(x,y,ang){
+  ctx.save();
+  ctx.translate(x,y);
+  ctx.rotate(ang);
+  ctx.fillStyle="#222";
+  ctx.fillRect(-6,-12,12,24);
+  ctx.fillStyle="#9cf";
+  ctx.beginPath();
+  ctx.arc(0,0,6,0,Math.PI*2);
+  ctx.fill();
+  ctx.fillStyle="#555";
+  ctx.fillRect(-4,-16,8,4);
+  ctx.restore();
+}
+function drawStageFloor(stageBottom){
+  let w=cvs.width;
+  let stageTop=stageBottom-80;
+  let grad=ctx.createLinearGradient(0,stageTop,0,stageBottom);
+  grad.addColorStop(0,"#222");grad.addColorStop(1,"#000");
+  ctx.beginPath();
+  ctx.moveTo(w*0.2,stageBottom);
+  ctx.lineTo(w*0.8,stageBottom);
+  ctx.lineTo(w*0.65,stageTop);
+  ctx.lineTo(w*0.35,stageTop);
+  ctx.closePath();
+  ctx.fillStyle=grad;ctx.fill();
+  ctx.strokeStyle="#444";ctx.stroke();
+}
+function drawRigging(stageBottom){
+  let margin=cvs.width*0.15;
+  let top=60,right=cvs.width*0.85;
+  let rigH=40;
+  ctx.fillStyle="#333";
+  ctx.fillRect(margin,top,right-margin,rigH);
+  ctx.strokeStyle="#666";
+  for(let x=margin;x<right;x+=40){
+    ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,top+rigH);ctx.stroke();
+  }
+  ctx.fillRect(margin-20,top,20,stageBottom-top);
+  ctx.fillRect(right,top,20,stageBottom-top);
+  ctx.beginPath();
+  ctx.moveTo(margin,top);
+  ctx.lineTo((margin+right)/2,top-40);
+  ctx.lineTo(right,top);
+  ctx.closePath();
+  ctx.fillStyle="#222";ctx.fill();
+  ctx.strokeStyle="#666";ctx.stroke();
+}
+function loop(now){
+  requestAnimationFrame(loop);
+  ctx.clearRect(0,0,cvs.width,cvs.height);
+  let t=(now-t0)/1000;
+  let panelH=document.querySelector('.panel').offsetHeight+20;
+  let stageBottom=cvs.height-panelH;
+  drawStageFloor(stageBottom);
+  drawRigging(stageBottom);
+  if(!powered) return;
+  let n=+heads.value,spd=+speed.value,inten=+intensity.value,
+      w=+width.value,len=+range.value,stb=+strobe.value,gob=+gobo.value;
+  let rigY=60+20;
+  currentAngles=[];
+  for(let i=0;i<n;i++){
+    let baseX=(i+1)/(n+1)*cvs.width;
+    let ang;
+    if(modePlay==="play"){ ang=modeAngle(mode.value,i,t*spd,n);}
+    else { ang=freezeAngles[i] ?? modeAngle(mode.value,i,t*spd,n);}
+    currentAngles[i]=ang;
+    let col=getColor(i,t);
+    let drawInten=inten;
+    if(modePlay==="stop") drawInten=5;
+    for(let g=0;g<gob;g++){
+      let offset=(g-(gob-1)/2)*(w*0.6/gob);
+      drawBeam(baseX,rigY, ang+offset, w/gob, len, col, drawInten, stb, t);
+    }
+    drawFixture(baseX,rigY,ang);
+  }
+}
+loop();
+</script>
+</body>
+</html>
